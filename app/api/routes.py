@@ -1,7 +1,10 @@
 from typing import Optional
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Query, HTTPException
+import hmac
+import os
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import func
 from app.models.incident import Incident, SessionLocal
 from app.ingestion.cmpd import ingest
@@ -11,7 +14,7 @@ from app.ingestion.service311 import ingest_311
 from app.models.news import NewsArticle, init_news_db
 from app.models.service_request import ServiceRequest
 from app.analysis.hotspots import compute_hotspots, get_top_hotspot_areas
-from app.analysis.trends import daily_counts, hourly_pattern, day_of_week_pattern, forecast_daily
+from app.analysis.trends import daily_counts, day_of_week_pattern, forecast_daily
 from app.analysis.repeat_victimization import get_repeat_locations, get_weather_crime_correlation
 from app.analysis.forecaster import forecast_ml, forecast_by_npa
 from app.analysis.risk_score import compute_risk_scores, explain_npa_risk
@@ -33,6 +36,13 @@ from app.models.social import SocialPost, init_social_db
 from app.clock import ref_now
 
 router = APIRouter()
+
+
+def require_admin(x_admin_token: Optional[str] = Header(None)):
+    """Manual ingest is closed unless PRECOG_ADMIN_TOKEN is set and the caller sends it."""
+    expected = os.getenv("PRECOG_ADMIN_TOKEN")
+    if not expected or not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
+        raise HTTPException(status_code=403, detail="Admin token required")
 
 
 @router.get("/incidents")
@@ -227,6 +237,28 @@ def get_area_summary(
         session.close()
 
 
+@router.get("/analysis/heat-points")
+def get_heat_points(
+    days_back: int = Query(90, ge=1, le=1825),
+    nibrs_code: Optional[str] = None,
+):
+    """Incident density for the heat layer: one row per ~100 m cell instead of one per incident."""
+    session = SessionLocal()
+    try:
+        lat = func.round(Incident.latitude, 3)
+        lon = func.round(Incident.longitude, 3)
+        q = session.query(lat, lon, func.count()).filter(
+            Incident.date_reported >= ref_now() - timedelta(days=days_back),
+            Incident.latitude.isnot(None),
+        )
+        if nibrs_code:
+            q = q.filter(Incident.nibrs_code == nibrs_code)
+        rows = q.group_by(lat, lon).all()
+        return {"total": sum(r[2] for r in rows), "points": [[r[0], r[1], r[2]] for r in rows]}
+    finally:
+        session.close()
+
+
 @router.get("/analysis/hotspots")
 def get_hotspots(
     days_back: int = Query(90, ge=1, le=365),
@@ -250,14 +282,6 @@ def get_daily_counts(
     nibrs_code: Optional[str] = None,
 ):
     return daily_counts(days_back=days_back, nibrs_code=nibrs_code)
-
-
-@router.get("/analysis/hourly")
-def get_hourly_pattern(
-    days_back: int = Query(90, ge=1, le=365),
-    nibrs_code: Optional[str] = None,
-):
-    return hourly_pattern(days_back=days_back, nibrs_code=nibrs_code)
 
 
 @router.get("/analysis/day-of-week")
@@ -674,37 +698,37 @@ def list_social(
         session.close()
 
 
-@router.post("/ingest/reddit")
+@router.post("/ingest/reddit", dependencies=[Depends(require_admin)])
 def trigger_reddit_ingest():
     result = ingest_reddit()
     return result
 
 
-@router.post("/ingest/bluesky")
+@router.post("/ingest/bluesky", dependencies=[Depends(require_admin)])
 def trigger_bluesky_ingest():
     result = ingest_bluesky()
     return result
 
 
-@router.post("/ingest")
+@router.post("/ingest", dependencies=[Depends(require_admin)])
 def trigger_ingest(limit: int = Query(5000, ge=1, le=50000)):
     result = ingest(limit=limit)
     return result
 
 
-@router.post("/ingest/news")
+@router.post("/ingest/news", dependencies=[Depends(require_admin)])
 def trigger_news_ingest():
     result = ingest_news()
     return result
 
 
-@router.post("/ingest/weather")
+@router.post("/ingest/weather", dependencies=[Depends(require_admin)])
 def trigger_weather_ingest(years_back: int = Query(5, ge=1, le=10)):
     result = ingest_weather(years_back=years_back)
     return result
 
 
-@router.post("/ingest/311")
+@router.post("/ingest/311", dependencies=[Depends(require_admin)])
 def trigger_311_ingest(years_back: int = Query(5, ge=1, le=10)):
     result = ingest_311(years_back=years_back)
     return result

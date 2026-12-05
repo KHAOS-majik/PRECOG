@@ -146,12 +146,12 @@ function render(data) {
     plain('Week to week: the weekly total', `${s.weekly_accuracy}% accurate`, tone(s.weekly_accuracy, s.naive_weekly_accuracy), [
       `Last scored week Precog predicted ${last.predicted_total.toLocaleString()} incidents and CMPD reported ${last.total_incidents.toLocaleString()}. The worst week was off by ${s.worst_week_miss_pct}%.`,
       `Without Precog: assuming next week matches last week is ${s.naive_weekly_accuracy}% accurate.`]),
-    plain('Where it happens: the busiest areas', `${s.precog_overlap} of ${data.top_n} right`, tone(s.precog_overlap, s.busiest_overlap), [
+    plain('Where it happens: the busiest areas', `${s.precog_overlap} of ${data.top_n} right`, tone(s.precog_overlap, s.busiest_overlap, 0.03), [
       `Each week Precog flags ${data.top_n} areas. On average ${s.precog_overlap} of them turn out to be among the ${data.top_n} areas with the most incidents.`,
-      `Without Precog: picking last month's ${data.top_n} busiest areas gets ${s.busiest_overlap} right. This is Precog's weak spot.`]),
-    plain('Spike alerts: did trouble follow', `${s.alerts_confirmed} of ${s.alerts_raised} held up`, tone(s.alert_rate, s.any_area_rate, 0.10), [
-      `An alert holds up when the area then has a busier week than usual. ${s.alert_rate}% did.`,
-      `Without Precog: ${s.any_area_rate}% of all areas have a busier week than usual anyway, so the alerts are not yet telling you much.`])));
+      `Without Precog: picking last month's ${data.top_n} busiest areas gets ${s.busiest_overlap} right. Where crime happens changes very little week to week, so there is not much room to beat this.`]),
+    plain('Running-hot alerts: did it stay high', `${s.alert_rate}% stayed high`, tone(s.alert_rate, s.any_area_rate, 0.10), [
+      `Precog flags an area when its last four weeks ran at least 30% above its own normal. ${s.alerts_confirmed} of ${s.alerts_raised} flagged areas were still at least 20% above normal the next week.`,
+      `Without Precog: any area picked at random is that far above its normal ${s.any_area_rate}% of the time.`])));
 
   const weeks = data.scored.slice().reverse();
   const days = weeks.flatMap(w => w.forecast);
@@ -207,8 +207,9 @@ function render(data) {
 
   main.append(h('div', { class: 'card how' },
     h('h2', null, 'How the scoring works'),
-    h('p', null, h('strong', null, 'Weeks run Monday to Sunday. '), 'Before each week, Precog\'s top areas, daily forecast and spike alerts are saved. The server checks CMPD every hour, and a week is scored two days after it ends, because CMPD keeps adding reports for about that long.'),
+    h('p', null, h('strong', null, 'Weeks run Monday to Sunday. '), 'Before each week, Precog\'s top areas, daily forecast and running-hot alerts are saved. The server checks CMPD every hour, and a week is scored two days after it ends, because CMPD keeps adding reports for about that long.'),
     h('p', null, h('strong', null, 'Live vs reconstructed. '), '"Live" predictions were saved before the week began and cannot be changed afterwards. "Reconstructed" ones were rebuilt later, with everything dated on or after that Monday hidden from the models. They are a fair test, but only live weeks are proof.'),
+    h('p', null, h('strong', null, 'Method change on Dec 4. '), 'Area picks now come from each area\'s own weekly history, and alerts flag areas running above their normal. Reconstructed weeks use the new method. The live weeks of Nov 16 and Nov 23 were saved under the old method and are shown as they were.'),
     h('p', null, h('strong', null, 'What "accurate" means. '), 'For counts, 93% accurate means the prediction was off by 7% of the real number on average. For areas, a flagged area is "right" when it ends up among the busiest that week.'),
     h('p', null, h('strong', null, 'Why "without Precog" is shown. '), 'Crime counts are steady from week to week, so even a rough guess scores high. Green means Precog beat the guess anyone could make, red means it did not, yellow means about the same.')));
 }

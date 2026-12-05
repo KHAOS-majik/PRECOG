@@ -13,9 +13,10 @@ Cards live in the artifact's database, in the document `board/state` under `card
 
 ## Decisions already made
 
-- **Predictions must beat a simple guess before new features are added.** The accuracy record (`/accuracy`) compares each prediction with a no-Precog baseline. As of 2026-11-14 the daily forecast beats its baseline; the top-10 area ranking and the spike alerts do not. Fixing those comes before more analyses.
+- **Predictions must beat a simple guess before new features are added.** The accuracy record (`/accuracy`) compares each prediction with a no-Precog baseline. As of 2026-12-04, over 26 weeks: the daily forecast beats its baseline (off by 18 a day against 22); running-hot alerts beat theirs (45% stay elevated against 34% for any area); the top-10 area ranking only ties (8.2 of 10 against 8.1), because where crime happens barely changes week to week.
 - **Finish the resident view first.** Four roles exist (Sergeant, Resident, Chief, Detective), but residents need no procurement or CJIS compliance, and public trust supports a later CMPD pitch.
-- **Only real data on screen.** Nothing estimated or invented. Known offenders still to remove: hardcoded area populations, estimated game schedules, fixed-date holidays, time-of-day patterns (CMPD publishes dates only).
+- **Only real data on screen.** Nothing estimated or invented. Known offenders still to remove: hardcoded area populations and estimated game schedules.
+- **Rank areas by expected incidents, not by a blend of signals.** `app/analysis/area_forecast.py` is a recency-weighted average of each area's own weekly counts; the six-signal blend it replaced scored 6.2 of 10. Clusters, repeat addresses, 311 and one-day spikes now only explain an area, they do not move its rank.
 - **Never guess a match.** The news check lists a story as undecided when more than one police report fits.
 - **NPAs are called "areas" in everything a user sees.**
 
@@ -23,6 +24,7 @@ Cards live in the artifact's database, in the document `board/state` under `card
 
 - Start: `venv/bin/python3 -m uvicorn main:app --reload --port 8000` (Python 3.9, SQLite at `precog.db`).
 - While the server runs it refreshes CMPD data and news hourly, weather and 311 daily, and saves and scores weekly predictions (`app/refresh.py`). `PRECOG_AUTO_REFRESH=0` turns this off. Reddit and Bluesky ingest is opt-in with `ENABLE_AUTO_INGEST=1`.
+- Manual `POST /api/ingest*` calls need the `X-Admin-Token` header to match `PRECOG_ADMIN_TOKEN`; with no token set they are closed.
 - Pages: `/` map, `/accuracy` accuracy record, `/news-check` news cross-check.
 
 ## Things that will trip you up

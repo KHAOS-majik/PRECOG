@@ -4,21 +4,9 @@ from sqlalchemy import func
 import numpy as np
 from app.models.incident import Incident, SessionLocal
 from app.analysis.events import CHARLOTTE_VENUES
-from app.clock import ref_now
+from app.analysis.holidays import holidays_for
 
-MAJOR_HOLIDAYS = {
-    "New Year's Day": (1, 1),
-    "MLK Day": (1, 15),
-    "Memorial Day": (5, 27),
-    "Juneteenth": (6, 19),
-    "Independence Day": (7, 4),
-    "Labor Day": (9, 1),
-    "Halloween": (10, 31),
-    "Thanksgiving": (11, 27),
-    "Christmas Eve": (12, 24),
-    "Christmas Day": (12, 25),
-    "New Year's Eve": (12, 31),
-}
+from app.clock import ref_now
 
 CHARLOTTE_ANNUAL_EVENTS = [
     {"name": "CIAA Tournament", "month": 2, "day": 25, "duration": 5, "venue": "Spectrum Center", "type": "tournament"},
@@ -55,11 +43,8 @@ def _is_school_break(d):
 
 def _nearby_events(target_date, window_days=7):
     events = []
-    for name, (m, d) in MAJOR_HOLIDAYS.items():
-        try:
-            h = date(target_date.year, m, d)
-        except ValueError:
-            continue
+    upcoming = {**holidays_for(target_date.year), **holidays_for(target_date.year + 1)}
+    for h, name in upcoming.items():
         gap = (h - target_date).days
         if -1 <= gap <= window_days:
             events.append({"name": name, "date": str(h), "type": "holiday", "days_away": gap})
@@ -91,13 +76,13 @@ def get_event_impact(days_back=730):
         cutoff = ref_now() - timedelta(days=days_back)
         results = []
 
-        for name, (m, d) in MAJOR_HOLIDAYS.items():
+        by_name = {}
+        for year in range(cutoff.year, ref_now().year + 1):
+            for hd, name in holidays_for(year).items():
+                by_name.setdefault(name, []).append(hd)
+        for name, candidate_dates in by_name.items():
             holiday_dates = []
-            for year in range(cutoff.year, ref_now().year + 1):
-                try:
-                    hd = date(year, m, d)
-                except ValueError:
-                    continue
+            for hd in candidate_dates:
                 if hd >= cutoff.date():
                     holiday_dates.append(hd)
 
@@ -138,17 +123,6 @@ def get_event_impact(days_back=730):
                 )
             top_types = []
 
-            hour_q = session.query(
-                func.strftime('%H', Incident.date_reported).label('hr'),
-                func.count().label("c"),
-            )
-            for hd in holiday_dates[-1:]:
-                hr_rows = hour_q.filter(
-                    Incident.date_reported >= datetime(hd.year, hd.month, hd.day) - timedelta(hours=6),
-                    Incident.date_reported < datetime(hd.year, hd.month, hd.day) + timedelta(days=2),
-                ).group_by('hr').order_by(func.count().desc()).limit(3).all()
-                peak_hours = [int(r.hr) for r in hr_rows]
-
             results.append({
                 "event": name,
                 "type": "holiday",
@@ -156,7 +130,6 @@ def get_event_impact(days_back=730):
                 "avg_baseline": round(avg_base, 0),
                 "impact_pct": impact_pct,
                 "occurrences": len(holiday_dates),
-                "peak_hours": peak_hours if 'peak_hours' in dir() else [],
             })
 
         results.sort(key=lambda r: abs(r["impact_pct"]), reverse=True)

@@ -52,17 +52,14 @@ def venue_crime_analysis(days_back=365, nibrs_code=None):
                 continue
 
             from collections import Counter
-            hour_counts = Counter()
             dow_counts = Counter()
             type_counts = Counter()
             for inc in nearby:
                 if inc.date_reported:
-                    hour_counts[inc.date_reported.hour] += 1
                     dow_counts[inc.date_reported.weekday()] += 1
                 if inc.nibrs_code:
                     type_counts[inc.nibrs_code] += 1
 
-            peak_hour = hour_counts.most_common(1)[0] if hour_counts else (None, 0)
             peak_dow = dow_counts.most_common(1)[0] if dow_counts else (None, 0)
             dow_names = {0: "Mon", 1: "Tue", 2: "Wed", 3: "Thu", 4: "Fri", 5: "Sat", 6: "Sun"}
 
@@ -73,7 +70,6 @@ def venue_crime_analysis(days_back=365, nibrs_code=None):
                 "teams": venue["teams"],
                 "total_incidents": len(nearby),
                 "daily_avg": round(len(nearby) / days_back, 1),
-                "peak_hour": peak_hour[0],
                 "peak_day": dow_names.get(peak_dow[0], "?"),
                 "top_types": [{"code": t[0], "count": t[1]} for t in type_counts.most_common(5)],
             })

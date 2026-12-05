@@ -21,26 +21,6 @@ def daily_counts(days_back: int = 90, nibrs_code: str = None):
         session.close()
 
 
-def hourly_pattern(days_back: int = 90, nibrs_code: str = None):
-    session = SessionLocal()
-    try:
-        cutoff = ref_now() - timedelta(days=days_back)
-        q = session.query(
-            extract("hour", Incident.date_reported).label("hour"),
-            func.count().label("count"),
-        ).filter(
-            Incident.date_reported >= cutoff,
-            Incident.date_reported.isnot(None),
-        )
-        if nibrs_code:
-            q = q.filter(Incident.nibrs_code == nibrs_code)
-        rows = q.group_by("hour").order_by("hour").all()
-        hours = {int(r.hour): r.count for r in rows}
-        return [{"hour": h, "count": hours.get(h, 0)} for h in range(24)]
-    finally:
-        session.close()
-
-
 def day_of_week_pattern(days_back: int = 90, nibrs_code: str = None):
     session = SessionLocal()
     try:

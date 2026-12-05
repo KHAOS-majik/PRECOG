@@ -44,12 +44,9 @@ def detect_temporal_patterns(days_back=180, min_occurrences=3, nibrs_code=None):
                     continue
 
                 dow_counts = Counter(i["dt"].weekday() for i in incidents if i["dt"])
-                hour_counts = Counter(i["dt"].hour for i in incidents if i["dt"])
 
                 top_dow, top_dow_count = dow_counts.most_common(1)[0]
                 dow_ratio = top_dow_count / len(incidents)
-                top_hour, top_hour_count = hour_counts.most_common(1)[0]
-                hour_ratio = top_hour_count / len(incidents)
 
                 type_counts = Counter(i["code"] for i in incidents)
                 top_type, top_type_count = type_counts.most_common(1)[0]
@@ -61,11 +58,6 @@ def detect_temporal_patterns(days_back=180, min_occurrences=3, nibrs_code=None):
                     last = incidents[-1]
 
                     pattern_desc = f"{type_desc} on {dow_names[top_dow]}s"
-                    if hour_ratio >= 0.4:
-                        h = top_hour
-                        ampm = "AM" if h < 12 else "PM"
-                        h12 = h % 12 or 12
-                        pattern_desc += f" around {h12}{ampm}"
 
                     patterns.append({
                         "address": addr,
@@ -74,7 +66,6 @@ def detect_temporal_patterns(days_back=180, min_occurrences=3, nibrs_code=None):
                         "longitude": last["lon"],
                         "pattern": pattern_desc,
                         "day_of_week": dow_names[top_dow],
-                        "peak_hour": top_hour if hour_ratio >= 0.4 else None,
                         "incident_count": len(incidents),
                         "confidence": confidence,
                         "top_type": type_desc,

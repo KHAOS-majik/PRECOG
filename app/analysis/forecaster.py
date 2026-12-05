@@ -24,8 +24,9 @@ def _train_citywide(days_back, nibrs_code):
     X_train, X_test = X[:split], X[split:]
     y_train, y_test = y[:split], y[split:]
 
+    # Shallow on purpose: deeper trees memorised the training year and forecast worse.
     model = GradientBoostingRegressor(
-        n_estimators=200, max_depth=4, learning_rate=0.1,
+        n_estimators=100, max_depth=2, learning_rate=0.05,
         subsample=0.8, random_state=42,
     )
     model.fit(X_train, y_train)

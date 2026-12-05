@@ -130,92 +130,59 @@ def _recency_scores(nibrs_code=None, days_back=90):
         session.close()
 
 
-def _forecast_scores(nibrs_code=None, days_back=365):
-    if nibrs_code:
-        return {}
-    from app.analysis.forecaster import forecast_by_npa
-    try:
-        npa_forecasts = forecast_by_npa(days_back=days_back, forecast_days=7, top_n=40)
-    except Exception:
-        return {}
-    scores = {}
-    for nf in npa_forecasts:
-        hist_avg = nf["historical_avg"]
-        fc_avg = nf["forecast_avg"]
-        if hist_avg > 0:
-            ratio = fc_avg / hist_avg
-            score = min(100, max(0, (ratio - 0.8) * 250))
-        else:
-            score = 50
-        scores[nf["npa"]] = round(score, 1)
-    return scores
-
-
-WEIGHTS = {
-    "forecast": 0.25,
-    "anomaly": 0.20,
-    "cluster": 0.15,
-    "repeat": 0.15,
-    "disorder_311": 0.15,
-    "recency": 0.10,
-}
+SIGNALS = ("anomaly", "cluster", "repeat", "disorder_311", "recency")
 
 
 def compute_risk_scores(nibrs_code=None, days_back=90):
-    cache_key = f"risk_scores_composite_{nibrs_code or 'all'}_{days_back}"
+    """Areas ranked by expected incidents next week, each with the signals that explain it.
+
+    The rank comes from the area forecast alone because that is what the
+    accuracy record shows predicts where incidents land. The other signals
+    describe what is going on in an area; they do not move its rank.
+    """
+    cache_key = f"risk_scores_expected_{nibrs_code or 'all'}_{days_back}"
 
     def build():
-        forecast_s = _forecast_scores(nibrs_code=nibrs_code)
-        anomaly_s = _anomaly_scores(nibrs_code=nibrs_code, days_back=min(days_back, 14))
-        cluster_s = _cluster_scores(nibrs_code=nibrs_code, days_back=days_back)
-        repeat_s = _repeat_scores(days_back=days_back, nibrs_code=nibrs_code)
-        disorder_s = {} if nibrs_code else _311_scores(days_back=days_back)
-        recency_s = _recency_scores(nibrs_code=nibrs_code, days_back=days_back)
-        centers = _get_npa_centers()
-
-        all_npas = set()
-        for d in [forecast_s, anomaly_s, cluster_s, repeat_s, disorder_s, recency_s]:
-            all_npas.update(d.keys())
+        from app.analysis.area_forecast import forecast_areas
+        forecast = forecast_areas(nibrs_code=nibrs_code)
+        signals = {
+            "anomaly": _anomaly_scores(nibrs_code=nibrs_code, days_back=min(days_back, 14)),
+            "cluster": _cluster_scores(nibrs_code=nibrs_code, days_back=days_back),
+            "repeat": _repeat_scores(days_back=days_back, nibrs_code=nibrs_code),
+            "disorder_311": {} if nibrs_code else _311_scores(days_back=days_back),
+            "recency": _recency_scores(nibrs_code=nibrs_code, days_back=days_back),
+        }
+        centers = {str(k): v for k, v in _get_npa_centers().items()}
+        signals = {name: {str(k): v for k, v in scores.items()} for name, scores in signals.items()}
+        # Uptown sees about three times the next area, so scale to the runner-up and
+        # take a square root; otherwise one area is red and every other looks the same.
+        ranked = sorted((f["expected"] for f in forecast.values()), reverse=True)
+        cap = (ranked[1] if len(ranked) > 1 else ranked[0] if ranked else 0) or 1
 
         results = []
-        for npa in all_npas:
-            components = {
-                "forecast": forecast_s.get(npa, 0),
-                "anomaly": anomaly_s.get(npa, 0),
-                "cluster": cluster_s.get(npa, 0),
-                "repeat": repeat_s.get(npa, 0),
-                "disorder_311": disorder_s.get(npa, 0),
-                "recency": recency_s.get(npa, 0),
-            }
-            w = WEIGHTS
-            if nibrs_code:
-                w = {k: v for k, v in WEIGHTS.items() if k != "disorder_311"}
-                total_w = sum(w.values())
-                w = {k: v / total_w for k, v in w.items()}
-            composite = sum(components[k] * w.get(k, 0) for k in components)
-            composite = round(min(100, max(0, composite)), 1)
-
-            top_factor = max(components, key=components.get)
-
+        for npa, f in forecast.items():
             center = centers.get(npa)
-            if not center:
+            if not center or f["expected"] < 0.5:
                 continue
-            if composite < 1:
-                continue
-
+            components = {name: signals[name].get(npa, 0) for name in SIGNALS}
+            top_factor = max(components, key=components.get)
+            score = round(min(100.0, (f["expected"] / cap) ** 0.5 * 100), 1)
             results.append({
                 "npa": npa,
-                "risk_score": composite,
+                "risk_score": score,
+                "expected_week": f["expected"],
+                "normal_week": f["normal"],
+                "vs_normal_pct": f["vs_normal_pct"],
+                "running_hot": f["running_hot"],
                 "components": components,
                 "top_factor": top_factor,
                 "latitude": center[0],
                 "longitude": center[1],
-                "narrative": _natural_language(npa, composite, components, top_factor),
+                "narrative": _natural_language(f, components),
             })
 
-        results.sort(key=lambda r: r["risk_score"], reverse=True)
-        meta = {"results": results, "n_npas": len(results)}
-        return results, meta
+        results.sort(key=lambda r: r["expected_week"], reverse=True)
+        return results, {"results": results, "n_npas": len(results)}
 
     results, meta = get_or_train(cache_key, build, max_age_hours=1)
     return meta.get("results", results) if isinstance(results, list) else results
@@ -231,30 +198,30 @@ def _risk_level(score):
     return "LOW"
 
 
-def _natural_language(npa, score, components, top_factor):
-    level = _risk_level(score)
-    factor_phrases = {
-        "forecast": "forecast trends are above the historical baseline",
-        "anomaly": "a statistical anomaly was detected in recent days",
-        "cluster": "an emerging crime cluster has formed nearby",
-        "repeat": "repeat victimization hotspots are concentrated here",
-        "disorder_311": "311 disorder complaints are elevated",
-        "recency": "incidents occurred very recently",
-    }
-
-    active = [(k, v) for k, v in sorted(components.items(), key=lambda x: -x[1]) if v > 15]
-    if not active:
-        return f"Area {npa} risk is {level} ({score}/100) with no strongly active signals."
-
-    phrases = [factor_phrases.get(k, k) for k, _ in active[:3]]
-    if len(phrases) == 1:
-        detail = phrases[0]
-    elif len(phrases) == 2:
-        detail = f"{phrases[0]} and {phrases[1]}"
+def _natural_language(forecast, components):
+    expected = forecast["expected"]
+    count = f"about {round(expected)}" if expected >= 1.5 else "about 1"
+    text = f"Expect {count} incident{'s' if expected >= 1.5 else ''} next week"
+    pct = forecast["vs_normal_pct"]
+    if pct is None:
+        text += "."
+    elif pct >= 15:
+        text += f"; the last four weeks ran {pct}% above this area's normal."
+    elif pct <= -15:
+        text += f"; the last four weeks ran {-pct}% below this area's normal."
     else:
-        detail = f"{phrases[0]}, {phrases[1]}, and {phrases[2]}"
+        text += ", in line with this area's normal."
 
-    return f"Area {npa} risk is {level} ({score}/100): {detail}."
+    phrases = {
+        "anomaly": "an unusual one-day spike in the last two weeks",
+        "cluster": "a new cluster of incidents nearby",
+        "repeat": "addresses with repeated incidents",
+        "disorder_311": "a high number of 311 disorder complaints",
+    }
+    active = [phrases[k] for k, v in sorted(components.items(), key=lambda kv: -kv[1]) if v >= 50 and k in phrases][:2]
+    if active:
+        text += " Also here: " + " and ".join(active) + "."
+    return text
 
 
 def explain_npa_risk(npa):
@@ -266,14 +233,13 @@ def explain_npa_risk(npa):
             for k, v in sorted(components.items(), key=lambda x: -x[1]):
                 if v > 10:
                     label = {
-                        "forecast": "Forecast trend above baseline",
-                        "anomaly": "Statistical anomaly detected",
+                                                "anomaly": "Statistical anomaly detected",
                         "cluster": "Emerging crime cluster nearby",
                         "repeat": "Repeat victimization hotspots",
                         "disorder_311": "High 311 disorder complaints",
                         "recency": "Very recent incidents",
                     }.get(k, k)
-                    explanations.append({"factor": k, "label": label, "score": v, "weight": WEIGHTS[k]})
+                    explanations.append({"factor": k, "label": label, "score": v})
 
             return {
                 "npa": npa,

@@ -11,6 +11,7 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import func
 
+from app.analysis.area_forecast import ELEVATED_RATIO
 from app.clock import as_of, data_through, reset_data_through
 from app.models.accuracy import AccuracyWeek, init_accuracy_db
 from app.models.incident import Incident, SessionLocal
@@ -20,7 +21,7 @@ log = logging.getLogger("precog.accuracy")
 TOP_N = 10
 # CMPD keeps adding reports for a couple of days; scoring earlier would undercount.
 PUBLICATION_LAG_DAYS = 2
-BACKFILL_WEEKS = 12
+BACKFILL_WEEKS = 26
 
 
 def _dt(d):
@@ -61,7 +62,7 @@ def _top(counts, n=TOP_N):
 
 def make_predictions(week_start, known_through):
     """Everything Precog would have said about `week_start`'s week using data up to `known_through`."""
-    from app.analysis.anomaly import detect_anomalies
+    from app.analysis.area_forecast import forecast_areas
     from app.analysis.forecaster import forecast_ml
     from app.analysis.risk_score import compute_risk_scores
 
@@ -71,16 +72,14 @@ def make_predictions(week_start, known_through):
     with as_of(_dt(cut)):
         risk = compute_risk_scores(days_back=90)
         forecast = forecast_ml(days_back=365, forecast_days=(week_start - cut).days + 7)
-        anomalies = detect_anomalies(days_back=7, threshold_sigma=2.0)
+        areas = forecast_areas()
         session = SessionLocal()
         try:
             last_4_weeks = _counts_by_area(session, cut - timedelta(days=28), cut)
-            last_8_weeks = _counts_by_area(session, cut - timedelta(days=56), cut)
             last_7_days = _daily_counts(session, cut - timedelta(days=7), cut)
         finally:
             session.close()
 
-    spike_areas = sorted({str(a["npa"]) for a in anomalies if a["direction"] == "spike"})
     return {
         "top_areas": [
             {"npa": str(r["npa"]), "risk_score": r["risk_score"], "top_factor": r["top_factor"]}
@@ -92,8 +91,10 @@ def make_predictions(week_start, known_through):
             for f in forecast.get("forecast", []) if f["date"] in week_days
         ],
         "naive_daily": round(sum(last_7_days.values()) / 7, 1),
-        "typical_week": {npa: round(n / 8, 2) for npa, n in last_8_weeks.items()},
-        "alert_areas": spike_areas,
+        # An alert is an area running well above its own normal; it "holds up" if next week stays elevated.
+        "method": 2,
+        "typical_week": {npa: f["normal"] for npa, f in areas.items() if f["normal"] >= 2},
+        "alert_areas": sorted(npa for npa, f in areas.items() if f["running_hot"] and f["normal"] >= 2),
     }
 
 
@@ -125,10 +126,12 @@ def score_week(week_start, predictions):
 
     typical = predictions["typical_week"]
     alert_areas = predictions["alert_areas"]
-    alert_hits = [a for a in alert_areas if actual.get(a, 0) > typical.get(a, 0)]
+    # Weeks saved before method 2 compared against a plain eight-week average.
+    bar = ELEVATED_RATIO if predictions.get("method", 1) >= 2 else 1.0
+    alert_hits = [a for a in alert_areas if actual.get(a, 0) > bar * typical.get(a, 0)]
     comparable = [a for a, t in typical.items() if t > 0]
     any_area_rate = (
-        round(sum(1 for a in comparable if actual.get(a, 0) > typical[a]) / len(comparable) * 100, 1)
+        round(sum(1 for a in comparable if actual.get(a, 0) > bar * typical[a]) / len(comparable) * 100, 1)
         if comparable else None
     )
 

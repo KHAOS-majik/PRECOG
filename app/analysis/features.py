@@ -5,11 +5,7 @@ from app.models.incident import Incident, SessionLocal
 from app.models.weather import DailyWeather
 from app.models.service_request import ServiceRequest
 from app.clock import ref_now
-
-US_HOLIDAYS = {
-    (1, 1), (1, 15), (2, 19), (5, 27), (6, 19),
-    (7, 4), (9, 1), (10, 13), (11, 11), (11, 27), (12, 25),
-}
+from app.analysis.holidays import holiday_name
 
 FEATURE_NAMES = [
     "day_of_week", "month", "day_of_month", "is_weekend", "is_holiday",
@@ -19,7 +15,7 @@ FEATURE_NAMES = [
 
 
 def _is_holiday(d):
-    return 1 if (d.month, d.day) in US_HOLIDAYS else 0
+    return 1 if holiday_name(d) else 0
 
 
 def build_daily_features(days_back=365, nibrs_code=None, npa=None):

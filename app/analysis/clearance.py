@@ -3,6 +3,9 @@ from sqlalchemy import func, case
 from app.models.incident import Incident, SessionLocal
 from app.clock import ref_now
 
+# "Open" and "Unfounded" are statuses too; only these mean the case was closed.
+CLEARED = ("Cleared by Arrest", "Cleared by Arrest by Another Agency", "Exceptionally Cleared")
+
 
 def clearance_rates(days_back=365, nibrs_code=None):
     session = SessionLocal()
@@ -14,7 +17,7 @@ def clearance_rates(days_back=365, nibrs_code=None):
             Incident.nibrs_offense_description,
             func.count().label("total"),
             func.sum(case(
-                (Incident.clearance_status.isnot(None), 1), else_=0
+                (Incident.clearance_status.in_(CLEARED), 1), else_=0
             )).label("cleared"),
         ).filter(Incident.date_reported >= cutoff)
         if nibrs_code:
@@ -41,7 +44,7 @@ def clearance_rates(days_back=365, nibrs_code=None):
             Incident.division_id,
             func.count().label("total"),
             func.sum(case(
-                (Incident.clearance_status.isnot(None), 1), else_=0
+                (Incident.clearance_status.in_(CLEARED), 1), else_=0
             )).label("cleared"),
         ).filter(Incident.date_reported >= cutoff, Incident.division_id.isnot(None))
         if nibrs_code:
