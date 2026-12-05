@@ -140,11 +140,12 @@ def compute_risk_scores(nibrs_code=None, days_back=90):
     accuracy record shows predicts where incidents land. The other signals
     describe what is going on in an area; they do not move its rank.
     """
-    cache_key = f"risk_scores_expected_{nibrs_code or 'all'}_{days_back}"
+    cache_key = f"risk_scores_expected_v2_{nibrs_code or 'all'}_{days_back}"
 
     def build():
-        from app.analysis.area_forecast import forecast_areas
+        from app.analysis.area_forecast import forecast_areas, forecast_types
         forecast = forecast_areas(nibrs_code=nibrs_code)
+        types = {} if nibrs_code else forecast_types()
         signals = {
             "anomaly": _anomaly_scores(nibrs_code=nibrs_code, days_back=min(days_back, 14)),
             "cluster": _cluster_scores(nibrs_code=nibrs_code, days_back=days_back),
@@ -174,6 +175,7 @@ def compute_risk_scores(nibrs_code=None, days_back=90):
                 "normal_week": f["normal"],
                 "vs_normal_pct": f["vs_normal_pct"],
                 "running_hot": f["running_hot"],
+                "by_type": {g: t["areas"][npa] for g, t in types.items() if t["areas"].get(npa, 0) >= 0.05},
                 "components": components,
                 "top_factor": top_factor,
                 "latitude": center[0],

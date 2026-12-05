@@ -23,7 +23,6 @@ from app.analysis.clusters import find_clusters, find_emerging_clusters
 from app.analysis.proximity import proximity_analysis
 from app.analysis.clearance import clearance_rates, clearance_time_analysis
 from app.analysis.comparison import what_changed
-from app.analysis.demographics import per_capita_rates
 from app.analysis.events import venue_crime_analysis
 from app.analysis.briefing import generate_briefing
 from app.analysis.type_forecaster import forecast_by_type, type_forecast_by_npa
@@ -208,8 +207,20 @@ def get_area_summary(
             func.avg(Incident.longitude).label("lon"),
         ).filter(Incident.npa == npa, Incident.latitude.isnot(None)).first()
 
+        from app.analysis.area_forecast import forecast_areas, forecast_types
+        outlook = forecast_areas().get(str(npa), {})
+        expected_by_type = sorted(
+            ({"group": g, "expected": t["areas"].get(str(npa), 0)} for g, t in forecast_types().items()),
+            key=lambda x: -x["expected"],
+        )
+
         return {
             "npa": npa,
+            "expected_week": outlook.get("expected"),
+            "normal_week": outlook.get("normal"),
+            "running_hot": outlook.get("running_hot", False),
+            "vs_normal_pct": outlook.get("vs_normal_pct"),
+            "expected_by_type": [x for x in expected_by_type if x["expected"] >= 0.05],
             "current_count": cur_count,
             "previous_count": prev_count,
             "delta": delta,
@@ -605,14 +616,6 @@ def get_npa_metadata():
     }
 
 
-
-
-@router.get("/analysis/per-capita")
-def get_per_capita(
-    days_back: int = Query(90, ge=1, le=1825),
-    per: int = Query(1000, ge=100, le=100000),
-):
-    return per_capita_rates(days_back=days_back, per=per)
 
 
 @router.get("/analysis/venues")

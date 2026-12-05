@@ -5,7 +5,7 @@ from app.analysis.forecaster import forecast_ml
 from app.analysis.clearance import clearance_rates
 from app.analysis.comparison import what_changed
 from app.analysis.risk_score import compute_risk_scores, _risk_level
-from app.analysis.events_calendar import get_upcoming_events, get_event_impact
+from app.analysis.events_calendar import get_upcoming_events
 from app.analysis.type_forecaster import forecast_by_type
 from app.analysis.type_transition import find_escalation_locations
 from app.analysis.patterns import detect_temporal_patterns, detect_geographic_drift
@@ -81,17 +81,17 @@ def generate_briefing():
         critical_alerts.append({
             "level": "critical",
             "type": "anomaly_spike",
-            "message": f"{len(critical_anomalies)} neighborhoods with critical crime spikes",
-            "details": [f"NPA {a['npa']}: {a['count']} incidents ({a['z_score']}σ above normal)" for a in critical_anomalies[:5]],
+            "message": f"{len(critical_anomalies)} area{'s' if len(critical_anomalies) > 1 else ''} with an unusual one-day spike this week",
+            "details": [f"Area {a['npa']}: {a['count']} incidents in a day, normally {a['baseline_mean']}" for a in critical_anomalies[:5]],
         })
 
-    critical_npas = [r for r in risk_scores if r["risk_score"] >= 75]
-    if critical_npas:
+    running_hot = sorted((r for r in risk_scores if r["running_hot"]), key=lambda r: -r["vs_normal_pct"])
+    if running_hot:
         critical_alerts.append({
-            "level": "critical",
-            "type": "high_risk_npas",
-            "message": f"{len(critical_npas)} NPAs at CRITICAL risk level (75+)",
-            "details": [f"NPA {r['npa']}: {r['risk_score']}/100 (top factor: {r['top_factor']})" for r in critical_npas[:5]],
+            "level": "warning",
+            "type": "running_hot",
+            "message": f"{len(running_hot)} areas running well above their own normal",
+            "details": [f"Area {r['npa']}: {r['vs_normal_pct']}% above normal, about {round(r['expected_week'])} a week expected" for r in running_hot[:5]],
         })
 
     if escalation["summary"]["high_risk_count"] > 10:
@@ -132,7 +132,7 @@ def generate_briefing():
         for f in forecast["forecast"][:7]:
             predicted_next_7.append({"date": f["date"], "predicted": f["predicted_count"]})
 
-    high_risk_npas = [{"npa": r["npa"], "risk_score": r["risk_score"], "risk_level": _risk_level(r["risk_score"]), "top_factor": r["top_factor"]} for r in risk_scores[:10]]
+    high_risk_npas = [{"npa": r["npa"], "risk_score": r["risk_score"], "expected_week": r["expected_week"], "risk_level": _risk_level(r["risk_score"]), "top_factor": r["top_factor"]} for r in risk_scores[:10]]
 
     rising_types = [{"code": t["nibrs_code"], "description": t["description"], "pct_change": t["pct_change"], "forecast_avg": t["forecast_avg"]} for t in type_forecasts if t["trend"] == "increasing"]
     falling_types = [{"code": t["nibrs_code"], "description": t["description"], "pct_change": t["pct_change"], "forecast_avg": t["forecast_avg"]} for t in type_forecasts if t["trend"] == "decreasing"]
@@ -151,21 +151,17 @@ def generate_briefing():
         "drift_count": len(drift),
     }
 
-    # === MODEL CONFIDENCE ===
+    # === TRACK RECORD ===
+    try:
+        from app.analysis.accuracy import accuracy_report
+        record = accuracy_report()["summary"]
+    except Exception:
+        record = {}
     model_confidence = {
-        "forecast_r2": forecast.get("test_r2") or forecast.get("r2_score"),
-        "forecast_model": forecast.get("model"),
-        "from_cache": forecast.get("from_cache", False),
-        "data_freshness": forecast.get("trained_at"),
+        "weeks_scored": record.get("weeks_scored", 0),
+        "daily_accuracy": record.get("daily_accuracy"),
+        "typical_miss": record.get("forecast_mae"),
     }
-    r2 = model_confidence["forecast_r2"]
-    if r2 is not None:
-        if r2 >= 0.5:
-            model_confidence["status"] = "good"
-        elif r2 >= 0.2:
-            model_confidence["status"] = "fair"
-        else:
-            model_confidence["status"] = "low"
 
     return {
         "generated_at": now.isoformat(),
@@ -179,6 +175,7 @@ def generate_briefing():
             "falling_types": falling_types,
         },
         "area_intelligence": {
+            "running_hot_count": len(running_hot),
             "anomaly_count": len(anomalies),
             "top_anomalies": anomalies[:5],
             "emerging_clusters": emerging[:5],

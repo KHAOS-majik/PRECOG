@@ -11,7 +11,7 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import func
 
-from app.analysis.area_forecast import ELEVATED_RATIO
+from app.analysis.area_forecast import CRIME_GROUPS, ELEVATED_RATIO
 from app.clock import as_of, data_through, reset_data_through
 from app.models.accuracy import AccuracyWeek, init_accuracy_db
 from app.models.incident import Incident, SessionLocal
@@ -36,14 +36,13 @@ def _monday_on_or_before(d):
     return d - timedelta(days=d.weekday())
 
 
-def _counts_by_area(session, start, end):
-    rows = (
-        session.query(Incident.npa, func.count())
-        .filter(Incident.date_reported >= _dt(start), Incident.date_reported < _dt(end), Incident.npa.isnot(None))
-        .group_by(Incident.npa)
-        .all()
+def _counts_by_area(session, start, end, codes=None):
+    q = session.query(Incident.npa, func.count()).filter(
+        Incident.date_reported >= _dt(start), Incident.date_reported < _dt(end), Incident.npa.isnot(None),
     )
-    return {str(npa): n for npa, n in rows}
+    if codes:
+        q = q.filter(Incident.nibrs_code.in_(codes))
+    return {str(npa): n for npa, n in q.group_by(Incident.npa).all()}
 
 
 def _daily_counts(session, start, end):
@@ -62,7 +61,7 @@ def _top(counts, n=TOP_N):
 
 def make_predictions(week_start, known_through):
     """Everything Precog would have said about `week_start`'s week using data up to `known_through`."""
-    from app.analysis.area_forecast import forecast_areas
+    from app.analysis.area_forecast import forecast_areas, forecast_types
     from app.analysis.forecaster import forecast_ml
     from app.analysis.risk_score import compute_risk_scores
 
@@ -73,6 +72,7 @@ def make_predictions(week_start, known_through):
         risk = compute_risk_scores(days_back=90)
         forecast = forecast_ml(days_back=365, forecast_days=(week_start - cut).days + 7)
         areas = forecast_areas()
+        types = forecast_types()
         session = SessionLocal()
         try:
             last_4_weeks = _counts_by_area(session, cut - timedelta(days=28), cut)
@@ -93,6 +93,15 @@ def make_predictions(week_start, known_through):
         "naive_daily": round(sum(last_7_days.values()) / 7, 1),
         # An alert is an area running well above its own normal; it "holds up" if next week stays elevated.
         "method": 2,
+        "types": {
+            group: {
+                "top_areas": _top(t["areas"]),
+                "busiest_areas": _top(t["last_4_weeks"]),
+                "expected_total": t["total"],
+                "naive_total": t["last_week"],
+            }
+            for group, t in types.items()
+        },
         "typical_week": {npa: f["normal"] for npa, f in areas.items() if f["normal"] >= 2},
         "alert_areas": sorted(npa for npa, f in areas.items() if f["running_hot"] and f["normal"] >= 2),
     }
@@ -103,8 +112,24 @@ def score_week(week_start, predictions):
     try:
         actual = _counts_by_area(session, week_start, week_start + timedelta(days=7))
         daily = _daily_counts(session, week_start, week_start + timedelta(days=7))
+        by_type = {
+            group: _counts_by_area(session, week_start, week_start + timedelta(days=7), codes=CRIME_GROUPS[group])
+            for group in predictions.get("types", {}) if group in CRIME_GROUPS
+        }
     finally:
         session.close()
+
+    type_results = {}
+    for group, counts in by_type.items():
+        saved = predictions["types"][group]
+        busiest_actual = set(_top(counts))
+        type_results[group] = {
+            "actual_total": sum(counts.values()),
+            "expected_total": saved["expected_total"],
+            "naive_total": saved["naive_total"],
+            "precog_overlap": len(busiest_actual & set(saved["top_areas"])),
+            "busiest_overlap": len(busiest_actual & set(saved["busiest_areas"])),
+        }
 
     total = sum(actual.values())
     actual_top = set(_top(actual))
@@ -148,6 +173,7 @@ def score_week(week_start, predictions):
         "alerts_raised": len(alert_areas),
         "alerts_confirmed": len(alert_hits),
         "any_area_rate": any_area_rate,
+        "types": type_results,
     }
 
 
@@ -269,6 +295,22 @@ def accuracy_report():
 
     all_days = [d for w in scored for d in w.pop("_days")]
     naive_weeks = [w.pop("_naive_week") for w in scored]
+    by_type = []
+    for group in CRIME_GROUPS:
+        weeks = [res["types"][group] for _, _, _, _, res in rows if res and group in res.get("types", {})]
+        weeks = [w for w in weeks if w["actual_total"]]
+        if not weeks:
+            continue
+        by_type.append({
+            "group": group,
+            "weeks": len(weeks),
+            "avg_weekly": _avg(w["actual_total"] for w in weeks),
+            "total_accuracy": _pct_accuracy([(w["expected_total"], w["actual_total"]) for w in weeks]),
+            "naive_total_accuracy": _pct_accuracy([(w["naive_total"], w["actual_total"]) for w in weeks]),
+            "precog_overlap": _avg(w["precog_overlap"] for w in weeks),
+            "busiest_overlap": _avg(w["busiest_overlap"] for w in weeks),
+        })
+
     raised = sum(w["alerts_raised"] for w in scored)
     confirmed = sum(w["alerts_confirmed"] for w in scored)
     both = [w for w in scored if w["precog_share"] is not None and w["busiest_share"] is not None]
@@ -303,6 +345,7 @@ def accuracy_report():
             "alert_rate": round(confirmed / raised * 100, 1) if raised else None,
             "any_area_rate": _avg(w["any_area_rate"] for w in scored),
         },
+        "by_type": by_type,
         "scored": scored,
         "pending": pending,
     }

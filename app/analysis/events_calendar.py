@@ -1,137 +1,49 @@
-from datetime import datetime, timedelta, date
-from collections import defaultdict
-from sqlalchemy import func
+"""Holidays and how they have moved incident counts.
+
+Only dates that can be computed exactly are included. Game days, festivals and
+school breaks were removed because their dates were estimates; they return
+when real schedules are ingested.
+"""
+from datetime import date, datetime, timedelta
+
 import numpy as np
-from app.models.incident import Incident, SessionLocal
-from app.analysis.events import CHARLOTTE_VENUES
+from sqlalchemy import func
+
 from app.analysis.holidays import holidays_for
-
 from app.clock import ref_now
-
-CHARLOTTE_ANNUAL_EVENTS = [
-    {"name": "CIAA Tournament", "month": 2, "day": 25, "duration": 5, "venue": "Spectrum Center", "type": "tournament"},
-    {"name": "Speed Street / 600 Festival", "month": 5, "day": 24, "duration": 3, "venue": "Uptown", "type": "festival"},
-    {"name": "Charlotte Pride", "month": 8, "day": 17, "duration": 2, "venue": "Uptown", "type": "festival"},
-    {"name": "Bojangles Southern 500", "month": 9, "day": 1, "duration": 2, "venue": "Charlotte Motor Speedway", "type": "race"},
-    {"name": "Charlotte Oktoberfest", "month": 10, "day": 5, "duration": 2, "venue": "NC Music Factory", "type": "festival"},
-    {"name": "Bank of America ROVAL 400", "month": 10, "day": 12, "duration": 3, "venue": "Charlotte Motor Speedway", "type": "race"},
-]
-
-SCHOOL_BREAKS = [
-    {"name": "Winter Break", "start_month": 12, "start_day": 20, "end_month": 1, "end_day": 3},
-    {"name": "Spring Break", "start_month": 3, "start_day": 28, "end_month": 4, "end_day": 5},
-    {"name": "Summer Break", "start_month": 6, "start_day": 10, "end_month": 8, "end_day": 25},
-]
-
-GAME_SCHEDULES = {
-    "Panthers": {"venue": "Bank of America Stadium", "months": [9, 10, 11, 12, 1], "games_per_month": 2, "day_of_week": 6},
-    "Hornets": {"venue": "Spectrum Center", "months": [10, 11, 12, 1, 2, 3, 4], "games_per_month": 5, "day_of_week": None},
-    "Charlotte FC": {"venue": "Bank of America Stadium", "months": [3, 4, 5, 6, 7, 8, 9, 10], "games_per_month": 2, "day_of_week": 5},
-    "Knights": {"venue": "Truist Field", "months": [4, 5, 6, 7, 8, 9], "games_per_month": 8, "day_of_week": None},
-}
-
-
-def _is_school_break(d):
-    for brk in SCHOOL_BREAKS:
-        start = date(d.year, brk["start_month"], brk["start_day"])
-        end_year = d.year if brk["end_month"] >= brk["start_month"] else d.year + 1
-        end = date(end_year, brk["end_month"], brk["end_day"])
-        if start <= d <= end:
-            return brk["name"]
-    return None
-
-
-def _nearby_events(target_date, window_days=7):
-    events = []
-    upcoming = {**holidays_for(target_date.year), **holidays_for(target_date.year + 1)}
-    for h, name in upcoming.items():
-        gap = (h - target_date).days
-        if -1 <= gap <= window_days:
-            events.append({"name": name, "date": str(h), "type": "holiday", "days_away": gap})
-
-    for evt in CHARLOTTE_ANNUAL_EVENTS:
-        try:
-            e = date(target_date.year, evt["month"], evt["day"])
-        except ValueError:
-            continue
-        gap = (e - target_date).days
-        if -evt["duration"] <= gap <= window_days:
-            events.append({"name": evt["name"], "date": str(e), "type": evt["type"], "venue": evt.get("venue"), "days_away": gap})
-
-    for team, sched in GAME_SCHEDULES.items():
-        if target_date.month in sched["months"]:
-            events.append({"name": f"{team} game (est.)", "type": "game", "venue": sched["venue"], "days_away": 0})
-
-    brk = _is_school_break(target_date)
-    if brk:
-        events.append({"name": brk, "type": "school_break", "days_away": 0})
-
-    return events
+from app.models.incident import Incident, SessionLocal
 
 
 def get_event_impact(days_back=730):
-    """Analyze historical crime impact around events and venues."""
+    """Average incidents on each holiday (and the day after) against the same days two weeks earlier."""
     session = SessionLocal()
     try:
         cutoff = ref_now() - timedelta(days=days_back)
-        results = []
-
+        today = ref_now().date()
         by_name = {}
-        for year in range(cutoff.year, ref_now().year + 1):
-            for hd, name in holidays_for(year).items():
-                by_name.setdefault(name, []).append(hd)
-        for name, candidate_dates in by_name.items():
-            holiday_dates = []
-            for hd in candidate_dates:
-                if hd >= cutoff.date():
-                    holiday_dates.append(hd)
+        for year in range(cutoff.year, today.year + 1):
+            for day, name in holidays_for(year).items():
+                if cutoff.date() <= day < today:
+                    by_name.setdefault(name, []).append(day)
 
-            if not holiday_dates:
-                continue
+        def two_day_count(start_day):
+            start = datetime(start_day.year, start_day.month, start_day.day)
+            return session.query(func.count(Incident.id)).filter(
+                Incident.date_reported >= start, Incident.date_reported < start + timedelta(days=2),
+            ).scalar() or 0
 
-            event_counts = []
-            baseline_counts = []
-            for hd in holiday_dates:
-                event_start = datetime(hd.year, hd.month, hd.day) - timedelta(hours=6)
-                event_end = event_start + timedelta(days=2)
-                ec = session.query(func.count()).filter(
-                    Incident.date_reported >= event_start,
-                    Incident.date_reported < event_end,
-                ).scalar()
-                event_counts.append(ec)
-
-                base_start = event_start - timedelta(days=14)
-                base_end = base_start + timedelta(days=2)
-                bc = session.query(func.count()).filter(
-                    Incident.date_reported >= base_start,
-                    Incident.date_reported < base_end,
-                ).scalar()
-                baseline_counts.append(bc)
-
-            avg_event = np.mean(event_counts) if event_counts else 0
-            avg_base = np.mean(baseline_counts) if baseline_counts else 1
-            impact_pct = round((avg_event - avg_base) / max(avg_base, 1) * 100, 1)
-
-            top_types_q = session.query(
-                Incident.nibrs_code, Incident.nibrs_offense_description,
-                func.count().label("c"),
-            )
-            for hd in holiday_dates:
-                top_types_q = top_types_q.filter(
-                    Incident.date_reported >= datetime(hd.year, hd.month, hd.day) - timedelta(hours=6),
-                    Incident.date_reported < datetime(hd.year, hd.month, hd.day) + timedelta(days=2),
-                )
-            top_types = []
-
+        results = []
+        for name, days in by_name.items():
+            on_holiday = np.mean([two_day_count(d) for d in days])
+            baseline = np.mean([two_day_count(d - timedelta(days=14)) for d in days])
             results.append({
                 "event": name,
                 "type": "holiday",
-                "avg_incidents": round(avg_event, 0),
-                "avg_baseline": round(avg_base, 0),
-                "impact_pct": impact_pct,
-                "occurrences": len(holiday_dates),
+                "avg_incidents": round(float(on_holiday)),
+                "avg_baseline": round(float(baseline)),
+                "impact_pct": round((on_holiday - baseline) / max(baseline, 1) * 100, 1),
+                "occurrences": len(days),
             })
-
         results.sort(key=lambda r: abs(r["impact_pct"]), reverse=True)
         return results
     finally:
@@ -139,43 +51,12 @@ def get_event_impact(days_back=730):
 
 
 def get_upcoming_events(days_ahead=14):
-    """Get events coming up in the next N days with historical impact data."""
+    """Holidays in the next `days_ahead` days, soonest first."""
     today = date.today()
-    upcoming = []
-    for i in range(days_ahead):
-        d = today + timedelta(days=i)
-        events = _nearby_events(d, window_days=0)
-        for evt in events:
-            evt["event_date"] = str(d)
-            evt["days_from_now"] = i
-            upcoming.append(evt)
-
-    seen = set()
-    deduped = []
-    for evt in upcoming:
-        key = evt["name"] + evt.get("event_date", "")
-        if key not in seen:
-            seen.add(key)
-            deduped.append(evt)
-
-    return deduped
-
-
-def get_event_features(target_date):
-    """Return event features for a given date (for ML model input)."""
-    if isinstance(target_date, datetime):
-        target_date = target_date.date()
-
-    events = _nearby_events(target_date, window_days=0)
-    is_game_day = any(e["type"] == "game" for e in events)
-    is_holiday = any(e["type"] == "holiday" for e in events)
-    is_school_break = _is_school_break(target_date) is not None
-    is_event = any(e["type"] in ("festival", "tournament", "race") for e in events)
-
-    return {
-        "is_game_day": 1 if is_game_day else 0,
-        "is_holiday_event": 1 if is_holiday else 0,
-        "is_school_break": 1 if is_school_break else 0,
-        "is_major_event": 1 if is_event else 0,
-        "event_count": len(events),
-    }
+    calendar = {**holidays_for(today.year), **holidays_for(today.year + 1)}
+    upcoming = [
+        {"name": name, "type": "holiday", "event_date": str(day), "days_from_now": (day - today).days}
+        for day, name in calendar.items()
+        if 0 <= (day - today).days < days_ahead
+    ]
+    return sorted(upcoming, key=lambda e: e["days_from_now"])

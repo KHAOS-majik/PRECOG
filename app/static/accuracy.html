@@ -153,6 +153,23 @@ function render(data) {
       `Precog flags an area when its last four weeks ran at least 30% above its own normal. ${s.alerts_confirmed} of ${s.alerts_raised} flagged areas were still at least 20% above normal the next week.`,
       `Without Precog: any area picked at random is that far above its normal ${s.any_area_rate}% of the time.`])));
 
+  if ((data.by_type || []).length) {
+    const better = (mine, theirs) => mine > theirs ? 'win' : mine < theirs ? 'loss' : 'muted';
+    main.append(h('div', { class: 'card' },
+      h('h2', null, 'By crime type'),
+      h('div', { class: 'sub', style: 'margin:0 0 12px' }, `Each week Precog also predicts how many incidents of each type the city will see and which ${data.top_n} areas will have the most. Single types are much rarer than all crime, so picking the exact areas is harder for everyone.`),
+      h('div', { class: 'scroll' }, h('table', null,
+        h('thead', null, h('tr', null,
+          ['Crime type', 'Typical week', 'Weekly total: Precog', 'Without Precog', `Areas right (of ${data.top_n}): Precog`, 'Simple guess'].map(t => h('th', null, t)))),
+        h('tbody', null, data.by_type.map(t => h('tr', null,
+          h('td', null, t.group),
+          h('td', { class: 'muted' }, `${Math.round(t.avg_weekly)} incidents`),
+          h('td', { class: better(t.total_accuracy, t.naive_total_accuracy) }, `${t.total_accuracy}% accurate`),
+          h('td', { class: 'muted' }, `${t.naive_total_accuracy}%`),
+          h('td', { class: better(t.precog_overlap, t.busiest_overlap) }, t.precog_overlap),
+          h('td', { class: 'muted' }, t.busiest_overlap))))))));
+  }
+
   const weeks = data.scored.slice().reverse();
   const days = weeks.flatMap(w => w.forecast);
   const fcCanvas = h('canvas', { 'aria-label': 'Predicted versus reported incidents per day' });

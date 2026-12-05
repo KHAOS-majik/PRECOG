@@ -61,6 +61,71 @@ def forecast_areas(nibrs_code=None):
             "normal": round(normal, 1),
             "recent": round(recent, 1),
             "vs_normal_pct": round((recent / normal - 1) * 100) if normal >= 1 else None,
-            "running_hot": recent >= HOT_MIN_WEEKLY and recent > HOT_RATIO * normal,
+            # Needs a real baseline: "above normal" means nothing for an area that normally sees almost none.
+            "running_hot": normal >= 1 and recent >= HOT_MIN_WEEKLY and recent > HOT_RATIO * normal,
+        }
+    return out
+
+
+# Plain-language groups of NIBRS codes. Anything not listed is left out of the by-type forecast.
+CRIME_GROUPS = {
+    "Serious violence": ("09A", "09B", "100", "11A", "11B", "11C", "11D", "120", "13A"),
+    "Assault and threats": ("13B", "13C"),
+    "Break-ins": ("220",),
+    "Vehicle crime": ("240", "23F", "23G"),
+    "Theft": ("23A", "23B", "23C", "23D", "23E", "23H"),
+    "Vandalism": ("290",),
+}
+_GROUP_OF = {code: group for group, codes in CRIME_GROUPS.items() for code in codes}
+
+
+def weekly_counts_by_group():
+    """{group: {area: 52 weekly counts}} in one pass over the last year."""
+    end = ref_now()
+    start = end - timedelta(weeks=HISTORY_WEEKS)
+    session = SessionLocal()
+    try:
+        rows = (
+            session.query(Incident.npa, func.date(Incident.date_reported), Incident.nibrs_code, func.count())
+            .filter(
+                Incident.date_reported >= start, Incident.date_reported < end,
+                Incident.npa.isnot(None), Incident.nibrs_code.in_(list(_GROUP_OF)),
+            )
+            .group_by(Incident.npa, func.date(Incident.date_reported), Incident.nibrs_code)
+            .all()
+        )
+    finally:
+        session.close()
+
+    end_day = end.date()
+    out = {group: {} for group in CRIME_GROUPS}
+    for npa, day, code, n in rows:
+        day = day if hasattr(day, "year") else type(end_day).fromisoformat(str(day))
+        age = (end_day - day).days - 1
+        if 0 <= age < HISTORY_WEEKS * 7:
+            series = out[_GROUP_OF[code]].setdefault(str(npa), np.zeros(HISTORY_WEEKS))
+            series[HISTORY_WEEKS - 1 - age // 7] += n
+    return out
+
+
+def forecast_types():
+    """Expected incidents next week per crime group: citywide and for each area.
+
+    Backtests favoured different memories for the two questions: the citywide
+    level follows the last four weeks, while an area's share of it is steadier
+    and is better read from the long weighted history.
+    """
+    weights = 0.5 ** (np.arange(HISTORY_WEEKS)[::-1] / HALF_LIFE_WEEKS)
+    weights /= weights.sum()
+    out = {}
+    for group, areas in weekly_counts_by_group().items():
+        smoothed = {npa: float(counts @ weights) for npa, counts in areas.items()}
+        citywide = sum(float(counts[-4:].mean()) for counts in areas.values())
+        scale = citywide / sum(smoothed.values()) if smoothed and sum(smoothed.values()) else 0
+        out[group] = {
+            "total": round(citywide, 1),
+            "last_week": float(sum(counts[-1] for counts in areas.values())),
+            "last_4_weeks": {npa: float(counts[-4:].sum()) for npa, counts in areas.items()},
+            "areas": {npa: round(v * scale, 2) for npa, v in smoothed.items()},
         }
     return out
